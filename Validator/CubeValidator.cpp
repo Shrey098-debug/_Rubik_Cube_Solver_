@@ -346,37 +346,52 @@ static bool identifyCorners(const Cube3D& cube, int cornerAt[8], std::string& re
 
 // Return 0 or 1 for the orientation of the edge currently at 'slot'.
 //
-// The rule is defined by the CUBIE (which two colors this edge has), not by
-// the slot it happens to sit in:
+// Each edge cubie has a "reference sticker":
+//   - If the cubie contains W or Y → the W/Y sticker is the reference.
+//   - If the cubie contains no W or Y (middle-layer cubie) → the R or O
+//     sticker is the reference.
 //
-//   * If the edge cubie has a W or Y sticker (top or bottom edge cubie), its
-//     reference sticker is that W/Y sticker. The edge is oriented (0) if the
-//     reference sticker is currently on the UP or DOWN face. Otherwise 1.
+// The edge is oriented (0) if the reference sticker sits on the "right type"
+// of face for the slot it's currently in:
+//   - In a UD slot (slots 0..7): reference sticker on a U or D face → 0.
+//   - In an E-layer slot (slots 8..11): reference sticker on a F or B face → 0.
 //
-//   * If the edge cubie is a middle-layer edge (its two colors are one of
-//     {R,O} and one of {G,B}), its reference sticker is the R or O one. The
-//     edge is oriented (0) if that sticker is currently on the FRONT or BACK
-//     face. Otherwise 1.
+// Otherwise the edge is flipped (1).
 //
-// This is the standard "Reid convention". Its key property is that it stays
-// invariant modulo 2 under every legal move.
+// Why this invariant works:
+//   - U, D moves cycle edges within UD slots. The reference sticker stays on
+//     U/D, so orientation is preserved.
+//   - R, L moves cycle some edges between UD slots and E-layer slots. Due to
+//     the geometry, the reference sticker ends up on the correct face type in
+//     the new slot. (Specifically, the BACK face reversal in L/R moves swaps
+//     the U/D sticker with the F/B sticker in exactly the right way.)
+//   - F, B moves also cycle between layers, but they place the reference
+//     sticker on the WRONG face type → all 4 edges flip.
 static int edgeOrientation(const Cube3D& cube, int slot) {
-    Face f1 = EDGE_SLOTS[slot][0].face;   // Which face position 0 is on.
-    Face f2 = EDGE_SLOTS[slot][1].face;   // Which face position 1 is on.
     char c1 = read(cube, EDGE_SLOTS[slot][0]);
     char c2 = read(cube, EDGE_SLOTS[slot][1]);
+    Face f1 = EDGE_SLOTS[slot][0].face;
+    Face f2 = EDGE_SLOTS[slot][1].face;
 
-    // Case A: this cubie has a W or Y sticker.
-    if (c1 == 'W' || c1 == 'Y' || c2 == 'W' || c2 == 'Y') {
-        // Which physical face is the W/Y sticker currently on?
-        Face refFace = (c1 == 'W' || c1 == 'Y') ? f1 : f2;
-        // Good if the reference sticker is on the UP or DOWN face.
-        return (refFace == UP || refFace == DOWN) ? 0 : 1;
+    // Find the reference sticker's current face.
+    Face refFace;
+    if (c1 == 'W' || c1 == 'Y') {
+        refFace = f1;
+    } else if (c2 == 'W' || c2 == 'Y') {
+        refFace = f2;
+    } else if (c1 == 'R' || c1 == 'O') {
+        refFace = f1;
+    } else {
+        refFace = f2;   // c2 must be R or O
     }
 
-    // Case B: middle-layer cubie. Reference sticker is R or O.
-    Face refFace = (c1 == 'R' || c1 == 'O') ? f1 : f2;
-    return (refFace == FRONT || refFace == BACK) ? 0 : 1;
+    if (slot < 8) {
+        // UD slot: reference should be on U or D face.
+        return (refFace == UP || refFace == DOWN) ? 0 : 1;
+    } else {
+        // E-layer slot: reference should be on F or B face.
+        return (refFace == FRONT || refFace == BACK) ? 0 : 1;
+    }
 }
 
 static bool checkEdgeOrientationParity(const Cube3D& cube, std::string& reason) {

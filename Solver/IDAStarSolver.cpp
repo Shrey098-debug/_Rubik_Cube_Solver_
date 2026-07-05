@@ -1,30 +1,26 @@
 // IDAStarSolver.cpp
-// A beginner-friendly IDA* implementation with a simple admissible heuristic.
+// IDA* with two heuristic modes: simple (no files) and pattern-database.
 
 #include "IDAStarSolver.h"
 #include <algorithm>
 #include <climits>
+#include <iostream>
 
-// -----------------------------------------------------------------------------
-// Heuristic
-// -----------------------------------------------------------------------------
+// ============================================================================
+// Move pruning — shared by both modes
+// ============================================================================
 
-int IDAStarSolver::heuristic(const Cube3D& cube) const {
-    // "Misplaced corners" = number of corner-sticker positions whose color
-    // does not match the solved cube. There are 24 such stickers (8 corners x
-    // 3 stickers each). We divide by 12 (3 stickers per corner * 4 corners
-    // per move) to get an admissible bound in terms of "corners not right".
-    //
-    // We do the same for edges (24 edge stickers, divide by 8).
+// Two moves on the same face are redundant next to each other.
+static bool sameFace(Move a, Move b) {
+    return (int)a / 3 == (int)b / 3;
+}
 
-    int cornerMismatch = 0;
-    int edgeMismatch   = 0;
+// ============================================================================
+// MODE 1: Simple heuristic (no pattern database)
+// ============================================================================
 
-    // Positions of the 3 stickers of each of the 8 corner cubies.
-    // (Reused from CubeValidator's corner slot table but redeclared here to
-    // keep the solver independent.)
+int IDAStarSolver::simpleHeuristic(const Cube3D& cube) const {
     static const int CORNER[8][3][3] = {
-        // { {face, row, col}, ... }
         { {UP,2,2}, {FRONT,0,2}, {RIGHT,0,0} },
         { {UP,2,0}, {FRONT,0,0}, {LEFT, 0,2} },
         { {UP,0,0}, {BACK, 0,2}, {LEFT, 0,0} },
@@ -35,127 +31,149 @@ int IDAStarSolver::heuristic(const Cube3D& cube) const {
         { {DOWN,2,0}, {BACK, 2,2}, {LEFT, 2,0} }
     };
     static const int EDGE[12][2][3] = {
-        { {UP,2,1}, {FRONT,0,1} },
-        { {UP,1,2}, {RIGHT,0,1} },
-        { {UP,0,1}, {BACK, 0,1} },
-        { {UP,1,0}, {LEFT, 0,1} },
-        { {DOWN,0,1}, {FRONT,2,1} },
-        { {DOWN,1,2}, {RIGHT,2,1} },
-        { {DOWN,2,1}, {BACK, 2,1} },
-        { {DOWN,1,0}, {LEFT, 2,1} },
-        { {FRONT,1,2}, {RIGHT,1,0} },
-        { {FRONT,1,0}, {LEFT, 1,2} },
-        { {BACK, 1,0}, {RIGHT,1,2} },
-        { {BACK, 1,2}, {LEFT, 1,0} }
+        { {UP,2,1}, {FRONT,0,1} },   { {UP,1,2}, {RIGHT,0,1} },
+        { {UP,0,1}, {BACK, 0,1} },   { {UP,1,0}, {LEFT, 0,1} },
+        { {DOWN,0,1}, {FRONT,2,1} }, { {DOWN,1,2}, {RIGHT,2,1} },
+        { {DOWN,2,1}, {BACK, 2,1} }, { {DOWN,1,0}, {LEFT, 2,1} },
+        { {FRONT,1,2}, {RIGHT,1,0} },{ {FRONT,1,0}, {LEFT, 1,2} },
+        { {BACK, 1,0}, {RIGHT,1,2} },{ {BACK, 1,2}, {LEFT, 1,0} }
     };
 
-    // Solved-cube face colors:
-    // UP=W, LEFT=G, FRONT=R, RIGHT=B, BACK=O, DOWN=Y
-    // (This is just colorLetter((Color)face) for face = 0..5.)
-
-    // Count corner-sticker mismatches.
-    for (int c = 0; c < 8; c++) {
+    int cornerMismatch = 0, edgeMismatch = 0;
+    for (int c = 0; c < 8; c++)
         for (int s = 0; s < 3; s++) {
-            int face = CORNER[c][s][0];
-            int row  = CORNER[c][s][1];
-            int col  = CORNER[c][s][2];
-            char expected = colorLetter((Color)face);
-            if (cube.cube[face][row][col] != expected) cornerMismatch++;
+            int f=CORNER[c][s][0], r=CORNER[c][s][1], cc=CORNER[c][s][2];
+            if (cube.cube[f][r][cc] != colorLetter((Color)f)) cornerMismatch++;
         }
-    }
-
-    // Count edge-sticker mismatches.
-    for (int e = 0; e < 12; e++) {
+    for (int e = 0; e < 12; e++)
         for (int s = 0; s < 2; s++) {
-            int face = EDGE[e][s][0];
-            int row  = EDGE[e][s][1];
-            int col  = EDGE[e][s][2];
-            char expected = colorLetter((Color)face);
-            if (cube.cube[face][row][col] != expected) edgeMismatch++;
+            int f=EDGE[e][s][0], r=EDGE[e][s][1], cc=EDGE[e][s][2];
+            if (cube.cube[f][r][cc] != colorLetter((Color)f)) edgeMismatch++;
         }
-    }
 
-    // Turn sticker mismatches into "moves needed" lower bounds.
-    // A face turn changes 3 stickers on 4 corners = 12 corner stickers,
-    // and 2 stickers on 4 edges = 8 edge stickers, so we divide by those.
-    int cornerLB = (cornerMismatch + 11) / 12; // ceiling division
+    int cornerLB = (cornerMismatch + 11) / 12;
     int edgeLB   = (edgeMismatch   + 7)  / 8;
     return std::max(cornerLB, edgeLB);
 }
 
-// -----------------------------------------------------------------------------
-// Bounded DFS
-// -----------------------------------------------------------------------------
-
-// Small helper: two moves that turn the same face are redundant next to each
-// other (for example U followed by U'). We skip them to prune the tree.
-static bool sameFace(Move a, Move b) {
-    // Moves are grouped in threes in the enum: L,L',L2, R,R',R2, U,U',U2, ...
-    return (int)a / 3 == (int)b / 3;
-}
-
-int IDAStarSolver::dfs(Cube3D& cube, int depth, int bound, Move lastMove,
-                       std::vector<Move>& path) {
-    int h = heuristic(cube);
+int IDAStarSolver::dfsSimple(Cube3D& cube, int depth, int bound, Move lastMove,
+                             std::vector<Move>& path) {
+    int h = simpleHeuristic(cube);
     int f = depth + h;
-
-    // If f exceeds the current bound, prune this branch and remember the
-    // smallest f-value we saw above the bound. That will become the next
-    // bound to try.
     if (f > bound) return f;
-
-    // Reached the goal!
     if (cube.isSolved()) return -1;
 
-    int minOverBound = INT_MAX;
-
-    // Try each of the 18 moves, but skip any move on the same face as the
-    // previous move — those are pruned as redundant.
+    int minOver = INT_MAX;
     for (int i = 0; i < NUM_MOVES; i++) {
         Move m = (Move)i;
         if (depth > 0 && sameFace(m, lastMove)) continue;
-
         cube.applyMove(m);
         path.push_back(m);
-
-        int result = dfs(cube, depth + 1, bound, m, path);
-        if (result == -1) return -1; // Goal was found deeper down.
-
-        // Roll back and update the minimum over-bound value.
+        int result = dfsSimple(cube, depth + 1, bound, m, path);
+        if (result == -1) return -1;
         path.pop_back();
         cube.undoMove(m);
-        if (result < minOverBound) minOverBound = result;
+        if (result < minOver) minOver = result;
     }
-
-    return minOverBound;
+    return minOver;
 }
 
-// -----------------------------------------------------------------------------
-// Top-level driver
-// -----------------------------------------------------------------------------
-
 std::vector<Move> IDAStarSolver::solve(const Cube3D& startCube) {
-    // Copy so we can freely mutate.
     Cube3D cube = startCube;
-
-    // First bound = h(start). No solution can be shorter than the heuristic.
-    int bound = heuristic(cube);
+    int bound = simpleHeuristic(cube);
     std::vector<Move> path;
-
     while (true) {
-        // U is just a dummy "last move" — depth==0 skips the sameFace check.
-        int result = dfs(cube, 0, bound, U, path);
+        int result = dfsSimple(cube, 0, bound, U, path);
+        if (result == -1) return path;
+        if (result == INT_MAX) return {};
+        bound = result;
+        path.clear();
+    }
+}
 
-        if (result == -1) {
-            // Found the solution. 'path' has the exact move sequence.
-            return path;
+// ============================================================================
+// MODE 2: Pattern-database heuristic (operates on CubeBitboard)
+// ============================================================================
+
+int IDAStarSolver::dfsWithDB(CubeBitboard& cube, int depth, int bound,
+                             Move lastMove, std::vector<Move>& path,
+                             const CornerPatternDB& db) {
+    int h = (int)db.getNumMoves(cube);
+    int f = depth + h;
+    if (f > bound) return f;
+    if (cube.isSolved()) return -1;
+
+    int minOver = INT_MAX;
+    for (int i = 0; i < NUM_MOVES; i++) {
+        Move m = (Move)i;
+        if (depth > 0 && sameFace(m, lastMove)) continue;
+        cube.applyMove(m);
+        path.push_back(m);
+        int result = dfsWithDB(cube, depth + 1, bound, m, path, db);
+        if (result == -1) return -1;
+        path.pop_back();
+        cube.undoMove(m);
+        if (result < minOver) minOver = result;
+    }
+    return minOver;
+}
+
+std::vector<Move> IDAStarSolver::solveWithDB(const Cube3D& startCube,
+                                             const std::string& dbPath) {
+    // Load the corner pattern database from disk.
+    CornerPatternDB db;
+    if (!db.loadFromFile(dbPath)) {
+        std::cerr << "ERROR: Could not load corner database from '"
+                  << dbPath << "'.\n"
+                  << "Run the dbBuilder executable first to generate it.\n";
+        return {};
+    }
+
+    // Convert the Cube3D state to a CubeBitboard by applying the same moves.
+    // The simplest way: build a fresh solved bitboard, then replay all 54
+    // stickers. But that's complex. Instead we can just copy sticker-by-sticker
+    // by reading from Cube3D and writing to a temporary Cube3D (which we
+    // already have). For the DB-mode solver we just need the bitboard, so we
+    // build one from scratch by matching the Cube3D state.
+    //
+    // We do this by starting with a solved CubeBitboard and then finding
+    // the scramble that transforms it to match the input. But since we don't
+    // know the scramble, the easiest approach is to build the bitboard
+    // sticker-by-sticker from the Cube3D's data.
+    CubeBitboard bb;
+    // Write each of the 6 faces.
+    for (int face = 0; face < 6; face++) {
+        uint64_t val = 0;
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                int idx = -1;
+                // Convert (r, c) to the CubeBitboard's clockwise sticker index.
+                static const int stickerMap[3][3] = {
+                    {0, 1, 2},
+                    {7, 8, 3},
+                    {6, 5, 4}
+                };
+                idx = stickerMap[r][c];
+                if (idx == 8) continue;   // center — not stored in bitboard
+
+                // Get the color from Cube3D.
+                Color clr = startCube.getColor((Face)face, r, c);
+                uint64_t colorBit = (uint64_t)1 << (int)clr;
+
+                // Place it in the right 8-bit slot.
+                val |= colorBit << (8 * idx);
+            }
         }
-        if (result == INT_MAX) {
-            // No progress possible; give up (should not happen for solvable
-            // cubes with our admissible heuristic).
-            return {};
-        }
-        // Otherwise, expand the bound to the smallest over-bound f-value.
+        bb.bitboard[face] = val;
+    }
+
+    // IDA* on the bitboard.
+    int bound = (int)db.getNumMoves(bb);
+    std::vector<Move> path;
+    while (true) {
+        int result = dfsWithDB(bb, 0, bound, U, path, db);
+        if (result == -1) return path;
+        if (result == INT_MAX) return {};
         bound = result;
         path.clear();
     }
